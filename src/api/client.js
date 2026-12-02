@@ -101,3 +101,87 @@ export function uploadWithProgress(path, method, formData, onProgress) {
     xhr.send(formData);
   });
 }
+
+async function computeBrowserSha256(file) {
+  if (!file || file.size > 150 * 1024 * 1024 || !window.crypto?.subtle) {
+    return '';
+  }
+  try {
+    const buffer = await file.arrayBuffer();
+    const digest = await window.crypto.subtle.digest('SHA-256', buffer);
+    return Array.from(new Uint8Array(digest))
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('');
+  } catch {
+    return '';
+  }
+}
+
+function putFileWithProgress(uploadUrl, file, contentType, onProgress) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('PUT', uploadUrl, true);
+    xhr.setRequestHeader('Content-Type', contentType || 'application/octet-stream');
+
+    xhr.upload.onprogress = (event) => {
+      if (event.lengthComputable && typeof onProgress === 'function') {
+        onProgress({
+          loaded: event.loaded,
+          total: event.total,
+          percent: Math.round((event.loaded / event.total) * 100),
+        });
+      }
+    };
+
+    xhr.onload = () => {
+      if (xhr.status >= 200 && xhr.status < 300) {
+        resolve();
+      } else {
+        reject(new Error(`Direct storage upload failed (${xhr.status}). Check R2 bucket CORS settings.`));
+      }
+    };
+
+    xhr.onerror = () =>
+      reject(new Error('Direct storage upload blocked. Verify Cloudflare R2 CORS allows PUT from this origin.'));
+    xhr.onabort = () => reject(new Error('Upload cancelled.'));
+    xhr.send(file);
+  });
+}
+
+/**
+ * Checks if backend uses presigned R2/S3 uploads; if so, uploads directly to R2/S3 and returns metadata.
+ * Returns null when backend uses standard multipart upload.
+ */
+export async function maybeDirectUpload(file, meta, onProgress) {
+  if (!file) return null;
+  const contentType = file.type || 'application/octet-stream';
+  const presign = await apiRequest('/storage/presign-upload', {
+    method: 'POST',
+    body: JSON.stringify({
+      kind: meta.kind || 'release',
+      filename: file.name,
+      contentType,
+      softwareSlug: meta.softwareSlug || '',
+      softwareName: meta.softwareName || '',
+      versionNumber: meta.versionNumber || '',
+    }),
+  });
+
+  if (presign.mode !== 'presigned') {
+    return null;
+  }
+
+  const [sha256] = await Promise.all([
+    meta.kind === 'logo' ? Promise.resolve('') : computeBrowserSha256(file),
+    putFileWithProgress(presign.uploadUrl, file, presign.contentType || contentType, onProgress),
+  ]);
+
+  return {
+    storageKey: presign.storageKey,
+    storageProvider: presign.storageProvider || 's3',
+    originalName: file.name,
+    mimeType: contentType,
+    sizeBytes: file.size,
+    sha256,
+  };
+}

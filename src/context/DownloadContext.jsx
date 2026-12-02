@@ -128,6 +128,24 @@ export function DownloadProvider({ children }) {
         setTimeout(() => dismissDownload(id), 3500);
         if (onComplete) onComplete();
       } catch (err) {
+        // Fallback to native browser download if a presigned storage redirect lacks fetch CORS
+        if (err instanceof TypeError) {
+          const anchor = document.createElement('a');
+          anchor.href = url;
+          anchor.download = filename || '';
+          document.body.appendChild(anchor);
+          anchor.click();
+          anchor.remove();
+          updateDownload(id, {
+            loaded: expectedSizeBytes || 0,
+            total: expectedSizeBytes || 0,
+            percent: 100,
+            status: 'browser',
+          });
+          setTimeout(() => dismissDownload(id), 4500);
+          if (onComplete) setTimeout(onComplete, 800);
+          return;
+        }
         updateDownload(id, {
           status: 'error',
           error: err.message || 'Download failed',

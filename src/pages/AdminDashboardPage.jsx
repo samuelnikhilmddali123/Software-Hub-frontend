@@ -16,7 +16,7 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
-import { apiRequest, uploadWithProgress } from '../api/client';
+import { apiRequest, maybeDirectUpload, uploadWithProgress } from '../api/client';
 import { useAuth } from '../context/AuthContext';
 import { Modal } from '../components/Modal';
 import { SoftwareIcon } from '../components/SoftwareIcon';
@@ -929,16 +929,42 @@ function SoftwareFormModal({ open, mode, software, categories, onClose, onSaved 
     fd.append('description', description.trim());
     fd.append('category', category);
     fd.append('platforms', JSON.stringify(platforms));
-    if (logoFile) fd.append('logo', logoFile);
     if (mode === 'edit' && removeLogo) fd.append('removeLogo', 'true');
-    if (mode === 'create' && binaryFile) {
-      fd.append('versionNumber', versionNumber.trim());
-      fd.append('releaseNotes', releaseNotes.trim());
-      fd.append('file', binaryFile);
-    }
 
     setSubmitting(true);
     try {
+      if (logoFile) {
+        const uploadedLogo = await maybeDirectUpload(logoFile, {
+          kind: 'logo',
+          softwareSlug: software?.slug || '',
+          softwareName: name.trim(),
+        });
+        if (uploadedLogo) {
+          fd.append('uploadedLogo', JSON.stringify(uploadedLogo));
+        } else {
+          fd.append('logo', logoFile);
+        }
+      }
+
+      if (mode === 'create' && binaryFile) {
+        fd.append('versionNumber', versionNumber.trim());
+        fd.append('releaseNotes', releaseNotes.trim());
+        const uploadedFile = await maybeDirectUpload(
+          binaryFile,
+          {
+            kind: 'release',
+            softwareName: name.trim(),
+            versionNumber: versionNumber.trim(),
+          },
+          setProgress
+        );
+        if (uploadedFile) {
+          fd.append('uploadedFile', JSON.stringify(uploadedFile));
+        } else {
+          fd.append('file', binaryFile);
+        }
+      }
+
       if (mode === 'edit' && software) {
         await uploadWithProgress(`/software/${software._id}`, 'PUT', fd, setProgress);
         onSaved(`Updated "${name.trim()}".`);
@@ -1134,11 +1160,26 @@ function PublishVersionModal({ open, software, onClose, onSaved }) {
     fd.append('platforms', JSON.stringify(platforms));
     fd.append('releaseNotes', releaseNotes.trim());
     fd.append('makeLatest', 'true');
-    fd.append('file', file);
 
     setError('');
     setSubmitting(true);
     try {
+      const uploadedFile = await maybeDirectUpload(
+        file,
+        {
+          kind: 'release',
+          softwareSlug: software.slug,
+          softwareName: software.name,
+          versionNumber: versionNumber.trim(),
+        },
+        setProgress
+      );
+      if (uploadedFile) {
+        fd.append('uploadedFile', JSON.stringify(uploadedFile));
+      } else {
+        fd.append('file', file);
+      }
+
       await uploadWithProgress(`/software/${software._id}/versions`, 'POST', fd, setProgress);
       onSaved(`Published ${software.name} v${versionNumber.trim()} as the latest version.`);
     } catch (err) {
@@ -1253,11 +1294,28 @@ function ReplaceVersionModal({ open, software, version, onClose, onSaved }) {
     fd.append('versionNumber', versionNumber.trim());
     fd.append('platforms', JSON.stringify(platforms));
     fd.append('releaseNotes', releaseNotes.trim());
-    if (file) fd.append('file', file);
 
     setError('');
     setSubmitting(true);
     try {
+      if (file) {
+        const uploadedFile = await maybeDirectUpload(
+          file,
+          {
+            kind: 'release',
+            softwareSlug: software.slug,
+            softwareName: software.name,
+            versionNumber: versionNumber.trim(),
+          },
+          setProgress
+        );
+        if (uploadedFile) {
+          fd.append('uploadedFile', JSON.stringify(uploadedFile));
+        } else {
+          fd.append('file', file);
+        }
+      }
+
       await uploadWithProgress(
         `/software/${software._id}/versions/${version._id}`,
         'PUT',
